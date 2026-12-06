@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Adam (Adaptive Moment Estimation): interactive animation</title>
+<style>
+  :root{--navy:#1F3864;--bg:#f4f7fb;--card:#fff;--red:#d62728;--grey:#7f7f7f;--green:#2ca02c;--orange:#ff7f0e}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,Segoe UI,Roboto,Arial,sans-serif;background:var(--bg);color:#222}
+  header{background:var(--navy);color:#fff;padding:10px 18px}
+  header h1{margin:0;font-size:1.15rem}
+  header p{margin:2px 0 0;font-size:.82rem;opacity:.85}
+  main{display:grid;grid-template-columns:minmax(300px,1.25fr) minmax(300px,1fr);gap:12px;padding:12px;max-width:1300px;margin:auto}
+  @media(max-width:860px){main{grid-template-columns:1fr}}
+  .card{background:var(--card);border-radius:10px;box-shadow:0 1px 4px #0002;padding:10px}
+  canvas{width:100%;display:block;border-radius:6px}
+  #cv{cursor:crosshair;background:#fff}
+  .controls{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;font-size:.84rem}
+  .controls label{display:flex;flex-direction:column;gap:1px}
+  .controls b{color:var(--navy)}
+  .controls input[type=range]{width:100%}
+  select,button{font:inherit;padding:5px 9px;border-radius:6px;border:1px solid #9ab;background:#fff}
+  button{cursor:pointer;background:var(--navy);color:#fff;border-color:var(--navy)}
+  button.sec{background:#fff;color:var(--navy)}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+  #steps{font-family:ui-monospace,Consolas,monospace;font-size:.78rem;background:#EAF1FB;border:1px solid var(--navy);border-radius:8px;padding:8px;white-space:pre-wrap;line-height:1.45;min-height:170px}
+  .legend span{display:inline-flex;align-items:center;gap:4px;margin-right:10px;font-size:.8rem}
+  .legend i{width:14px;height:4px;display:inline-block;border-radius:2px}
+  h3{margin:0 0 6px;font-size:.95rem;color:var(--navy)}
+  small.hint{color:#555}
+</style>
+</head>
+<body>
+<header>
+  <h1>Adam (Adaptive Moment Estimation): step-by-step on a 2-D loss surface</h1>
+  <p>Yash Kumar Rai &middot; SAP ID 590028323 &middot; Applied Machine Learning (CSAI2017P), UPES &middot; Batch 16</p>
+</header>
+<main>
+  <section class="card">
+    <canvas id="cv" width="760" height="620"></canvas>
+    <div class="legend" id="legend" style="margin-top:6px"></div>
+    <small class="hint">Click on the plot to choose a new starting point. Star = minimum, square = start.</small>
+  </section>
+
+  <section style="display:flex;flex-direction:column;gap:12px">
+    <div class="card">
+      <h3>Controls</h3>
+      <div class="row" style="margin:0 0 8px">
+        <label>Loss surface&nbsp;<select id="surface"></select></label>
+        <label><input type="checkbox" id="others" checked> show SGD / Momentum / RMSProp</label>
+      </div>
+      <div class="controls">
+        <label><span>Learning rate &alpha; = <b id="lrv"></b></span><input type="range" id="lr" min="0.005" max="1" step="0.005"></label>
+        <label><span>&beta;<sub>1</sub> = <b id="b1v"></b></span><input type="range" id="b1" min="0" max="0.99" step="0.01" value="0.9"></label>
+        <label><span>&beta;<sub>2</sub> = <b id="b2v"></b></span><input type="range" id="b2" min="0.5" max="0.9999" step="0.0001" value="0.999"></label>
+        <label><span>Gradient noise (stochastic) = <b id="nzv"></b></span><input type="range" id="nz" min="0" max="3" step="0.1" value="0"></label>
+        <label><span>Total steps = <b id="nv"></b></span><input type="range" id="n" min="10" max="300" step="1"></label>
+        <label><span>Playback speed</span><input type="range" id="spd" min="1" max="30" step="1" value="6"></label>
+      </div>
+      <div class="row">
+        <button id="play">&#9654; Play</button>
+        <button id="step" class="sec">Step +1</button>
+        <button id="reset" class="sec">Reset</button>
+        <input type="range" id="t" min="0" max="60" value="0" style="flex:1;min-width:120px">
+        <b>t = <span id="tv">0</span></b>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>What Adam does at this step</h3>
+      <div id="steps"></div>
+    </div>
+
+    <div class="card">
+      <h3>Loss above the minimum (log scale)</h3>
+      <canvas id="lc" width="760" height="300"></canvas>
+    </div>
+  </section>
+</main>
+
+<script>
+// ==CORE== (pure functions, same maths as adam_core.py)
+const SURF = {
+  "Elongated bowl": {
+    f:(x,y)=>0.1*x*x+2*y*y, g:(x,y)=>[0.2*x,4*y],
+    xlim:[-5,5], ylim:[-3,3], start:[-4,2.5], opt:[0,0], lr:0.2, steps:60},
+  "Rosenbrock valley": {
+    f:(x,y)=>(1-x)**2+10*(y-x*x)**2,
+    g:(x,y)=>[-2*(1-x)-40*x*(y-x*x), 20*(y-x*x)],
+    xlim:[-2,2], ylim:[-1,3], start:[-1.5,2], opt:[1,1], lr:0.1, steps:150},
+  "Beale function": {
+    f:(x,y)=>(1.5-x+x*y)**2+(2.25-x+x*y*y)**2+(2.625-x+x*y**3)**2,
+    g:(x,y)=>{const a=1.5-x+x*y,b=2.25-x+x*y*y,c=2.625-x+x*y**3;
+      return [2*a*(y-1)+2*b*(y*y-1)+2*c*(y**3-1), 2*a*x+2*b*(2*x*y)+2*c*(3*x*y*y)];},
+    xlim:[-4.5,4.5], ylim:[-4.5,4.5], start:[-2,-2], opt:[3,0.5], lr:0.3, steps:120}
+};
+const OPTS = ["SGD","Momentum","RMSProp","Adam"];
+const COL = {SGD:"#7f7f7f",Momentum:"#2ca02c",RMSProp:"#ff7f0e",Adam:"#d62728"};
+
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);
+  t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;}}
+function gauss(r){let u=0,v=0;while(!u)u=r();v=r();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);}
+
+function run(opt,sname,start,lr,b1,b2,eps,steps,noise,seed){
+  const s=SURF[sname], rng=mulberry32(seed||0);
+  let th=start.slice(), m=[0,0], v=[0,0], div=null;
+  const path=[th.slice()], loss=[s.f(...th)], log=[];
+  for(let t=1;t<=steps;t++){
+    if(div!==null){path.push(th.slice());loss.push(loss[loss.length-1]);
+      log.push({g:[0,0],m:[0,0],v:[0,0],mh:[0,0],vh:[0,0],d:[0,0]});continue;}
+    let g=s.g(...th); g=[g[0]+noise*gauss(rng), g[1]+noise*gauss(rng)];
+    let d=[0,0], mm=[0,0], vv=[0,0], mh=[0,0], vh=[0,0];
+    if(opt==="SGD"){ d=g.map(x=>-lr*x); }
+    else if(opt==="Momentum"){ m=m.map((x,i)=>b1*x+(1-b1)*g[i]); d=m.map(x=>-lr*x); mm=m.slice(); }
+    else if(opt==="RMSProp"){ v=v.map((x,i)=>0.9*x+0.1*g[i]*g[i]); d=g.map((x,i)=>-lr*x/(Math.sqrt(v[i])+eps)); vv=v.slice(); }
+    else { // Adam
+      m=m.map((x,i)=>b1*x+(1-b1)*g[i]);
+      v=v.map((x,i)=>b2*x+(1-b2)*g[i]*g[i]);
+      mh=m.map(x=>x/(1-Math.pow(b1,t)));
+      vh=v.map(x=>x/(1-Math.pow(b2,t)));
+      d=mh.map((x,i)=>-lr*x/(Math.sqrt(vh[i])+eps));
+      mm=m.slice(); vv=v.slice();
+    }
+    const nw=[th[0]+d[0],th[1]+d[1]];
+    if(!isFinite(nw[0])||!isFinite(nw[1])||Math.max(Math.abs(nw[0]),Math.abs(nw[1]))>1e3) div=t; else th=nw;
+    path.push(th.slice()); loss.push(s.f(...th));
+    log.push({g,m:mm,v:vv,mh,vh,d});
+  }
+  return {path,loss,log,div};
+}
+// ==/CORE==
+
+if (typeof document !== "undefined") {
+const $=id=>document.getElementById(id);
+const cv=$("cv"), cx=cv.getContext("2d"), lc=$("lc"), lx=lc.getContext("2d");
+let S, start, res, t=0, playing=false, last=0;
+
+const sel=$("surface");
+for(const k in SURF){const o=document.createElement("option");o.textContent=k;sel.appendChild(o);}
+$("legend").innerHTML=OPTS.map(o=>`<span><i style="background:${COL[o]}"></i>${o}</span>`).join("");
+
+function params(){return {lr:+$("lr").value,b1:+$("b1").value,b2:+$("b2").value,nz:+$("nz").value,n:+$("n").value};}
+function loadSurface(){
+  S=SURF[sel.value]; start=S.start.slice();
+  $("lr").value=S.lr; $("n").value=S.steps; recompute(true);
+}
+function recompute(resetT){
+  const p=params();
+  $("lrv").textContent=p.lr.toFixed(3); $("b1v").textContent=p.b1.toFixed(2);
+  $("b2v").textContent=p.b2.toFixed(4); $("nzv").textContent=p.nz.toFixed(1); $("nv").textContent=p.n;
+  res={}; for(const o of OPTS) res[o]=run(o,sel.value,start,p.lr,p.b1,p.b2,1e-8,p.n,p.nz,1);
+  $("t").max=p.n; if(resetT||t>p.n) t=0; $("t").value=t;
+  drawBackground(); draw();
+}
+
+// ---- surface background (shaded log-bands + contour lines) ----
+let bg=null;
+function drawBackground(){
+  const W=380,H=310, off=document.createElement("canvas"); off.width=W; off.height=H;
+  const c=off.getContext("2d"), img=c.createImageData(W,H), fmin=S.f(...S.opt);
+  const val=new Float32Array(W*H);
+  for(let j=0;j<H;j++)for(let i=0;i<W;i++){
+    const x=S.xlim[0]+(S.xlim[1]-S.xlim[0])*i/(W-1), y=S.ylim[1]-(S.ylim[1]-S.ylim[0])*j/(H-1);
+    val[j*W+i]=Math.log10(Math.max(S.f(x,y)-fmin,1e-6));
+  }
+  for(let j=0;j<H;j++)for(let i=0;i<W;i++){
+    const v=val[j*W+i], k=(v+6)/7.5, band=Math.floor(v*3);
+    let edge=false;
+    if(i<W-1&&Math.floor(val[j*W+i+1]*3)!==band) edge=true;
+    if(j<H-1&&Math.floor(val[(j+1)*W+i]*3)!==band) edge=true;
+    const q=Math.min(Math.max(k,0),1), p=(j*W+i)*4;
+    let r=247-95*q, g=250-80*q, b=255-45*q;      // pale blue -> deeper blue
+    if(edge){r*=0.55;g*=0.62;b*=0.85;}
+    img.data[p]=r;img.data[p+1]=g;img.data[p+2]=b;img.data[p+3]=255;
+  }
+  c.putImageData(img,0,0); bg=off;
+}
+const X=x=>(x-S.xlim[0])/(S.xlim[1]-S.xlim[0])*cv.width;
+const Y=y=>(S.ylim[1]-y)/(S.ylim[1]-S.ylim[0])*cv.height;
+
+function draw(){
+  const p=params(), showAll=$("others").checked, names=showAll?OPTS:["Adam"];
+  cx.imageSmoothingEnabled=true; cx.drawImage(bg,0,0,cv.width,cv.height);
+  // minimum + start
+  cx.fillStyle="gold";cx.strokeStyle="#000";cx.lineWidth=1.2;
+  star(X(S.opt[0]),Y(S.opt[1]),12);
+  cx.fillStyle="#000";cx.fillRect(X(start[0])-5,Y(start[1])-5,10,10);
+  cx.fillStyle="#000";cx.font="13px system-ui";cx.fillText("start",X(start[0])+8,Y(start[1])+16);
+  for(const o of names){
+    const pth=res[o].path.slice(0,t+1);
+    cx.strokeStyle=COL[o];cx.lineWidth=o==="Adam"?3.2:1.8;cx.lineJoin="round";cx.beginPath();
+    pth.forEach((q,i)=>{const x=X(q[0]),y=Y(q[1]);i?cx.lineTo(x,y):cx.moveTo(x,y);});cx.stroke();
+    const e=pth[pth.length-1];cx.fillStyle=COL[o];cx.strokeStyle="#000";cx.lineWidth=1;
+    cx.beginPath();cx.arc(X(e[0]),Y(e[1]),o==="Adam"?7:5,0,7);cx.fill();cx.stroke();
+    if(res[o].div!==null&&t>=res[o].div){cx.fillStyle="rgba(255,255,255,.85)";cx.fillRect(4,cv.height-26-OPTS.indexOf(o)*18,130,17);cx.fillStyle=COL[o];cx.font="bold 13px system-ui";cx.fillText(o+" diverged",10,cv.height-12-OPTS.indexOf(o)*18);}
+  }
+  cx.fillStyle="rgba(255,255,255,.85)";cx.fillRect(4,4,420,26);
+  cx.fillStyle="#1F3864";cx.font="bold 15px system-ui";cx.fillText(sel.value+": paths after t = "+t+" steps",10,22);
+  drawLoss(names); stepText(p); $("tv").textContent=t; $("t").value=t;
+}
+function star(x,y,r){cx.beginPath();for(let i=0;i<10;i++){const a=-Math.PI/2+i*Math.PI/5,rr=i%2?r*0.45:r;
+  cx.lineTo(x+rr*Math.cos(a),y+rr*Math.sin(a));}cx.closePath();cx.fill();cx.stroke();}
+
+function drawLoss(names){
+  const W=lc.width,H=lc.height,fmin=S.f(...S.opt),n=res.Adam.path.length-1;
+  lx.clearRect(0,0,W,H);lx.fillStyle="#fff";lx.fillRect(0,0,W,H);
+  const L=o=>res[o].loss.map(v=>Math.log10(Math.max(v-fmin,1e-7)));
+  let lo=-7,hi=-Infinity; names.forEach(o=>L(o).forEach(v=>{if(v<1e3)hi=Math.max(hi,v);}));
+  hi=Math.min(hi,3)+0.3; const all=names.flatMap(L).filter(v=>v>-7);
+  lo=Math.floor(Math.min(...all,0))-0.3; if(!isFinite(lo)) lo=-7;
+  const pl=48,pr=10,pt=10,pb=30,pw=W-pl-pr,ph=H-pt-pb;
+  const px=i=>pl+pw*i/n, py=v=>pt+ph*(1-(Math.min(Math.max(v,lo),hi)-lo)/(hi-lo));
+  lx.strokeStyle="#ddd";lx.fillStyle="#444";lx.font="13px system-ui";lx.lineWidth=1;
+  for(let e=Math.ceil(lo);e<=hi;e++){const y=py(e);lx.beginPath();lx.moveTo(pl,y);lx.lineTo(W-pr,y);lx.stroke();lx.fillText("1e"+e,4,y+4);}
+  lx.fillText("step t  (0 \u2192 "+n+")",W/2-40,H-8);
+  names.forEach(o=>{lx.strokeStyle=COL[o];lx.lineWidth=o==="Adam"?3:1.6;lx.beginPath();
+    L(o).slice(0,t+1).forEach((v,i)=>{i?lx.lineTo(px(i),py(v)):lx.moveTo(px(i),py(v));});lx.stroke();});
+  lx.strokeStyle="#1F3864";lx.setLineDash([4,4]);lx.beginPath();lx.moveTo(px(t),pt);lx.lineTo(px(t),pt+ph);lx.stroke();lx.setLineDash([]);
+}
+const f4=v=>(v>=0?"+":"")+v.toFixed(4);
+const vec=a=>"("+f4(a[0])+", "+f4(a[1])+")";
+function stepText(p){
+  const A=res.Adam;
+  if(t===0){$("steps").textContent=
+`Press Play or Step +1.
+
+Each Adam step does five things:
+ 1. compute the gradient     g_t
+ 2. update 1st moment        m_t = b1*m + (1-b1)*g
+ 3. update 2nd moment        v_t = b2*v + (1-b2)*g^2
+ 4. bias-correct             m^ = m/(1-b1^t),  v^ = v/(1-b2^t)
+ 5. move                     theta = theta - alpha * m^ / (sqrt(v^) + eps)`;return;}
+  const l=A.log[t-1];
+  $("steps").textContent=
+`Adam, step t = ${t}   (alpha=${p.lr}, b1=${p.b1}, b2=${p.b2})
+1. gradient      g  = ${vec(l.g)}
+2. 1st moment    m  = ${vec(l.m)}
+3. 2nd moment    v  = ${vec(l.v)}
+4. bias-correct  m^ = ${vec(l.mh)}
+                 v^ = ${vec(l.vh)}
+5. step  d = -alpha*m^/(sqrt(v^)+eps) = ${vec(l.d)}
+   new theta = ${vec(A.path[t])}
+   loss f(theta) = ${A.loss[t].toFixed(5)}
+Note: |step| per coordinate is about alpha (${p.lr}) even if the two gradients differ a lot.`;
+}
+
+// ---- events ----
+sel.onchange=loadSurface;
+["lr","b1","b2","nz","n"].forEach(id=>$(id).oninput=()=>recompute(false));
+$("others").onchange=draw;
+$("t").oninput=e=>{t=+e.target.value;draw();};
+$("step").onclick=()=>{playing=false;$("play").innerHTML="&#9654; Play";t=Math.min(t+1,+$("n").value);draw();};
+$("reset").onclick=()=>{playing=false;$("play").innerHTML="&#9654; Play";t=0;draw();};
+$("play").onclick=()=>{playing=!playing;$("play").innerHTML=playing?"&#10074;&#10074; Pause":"&#9654; Play";
+  if(playing&&t>=+$("n").value)t=0;last=0;requestAnimationFrame(tick);};
+function tick(ts){if(!playing)return;const gap=1000/(+$("spd").value);
+  if(ts-last>gap){last=ts;if(t<+$("n").value){t++;draw();}else{playing=false;$("play").innerHTML="&#9654; Play";return;}}
+  requestAnimationFrame(tick);}
+cv.onclick=e=>{const r=cv.getBoundingClientRect();
+  const px=(e.clientX-r.left)/r.width,py=(e.clientY-r.top)/r.height;
+  start=[S.xlim[0]+px*(S.xlim[1]-S.xlim[0]),S.ylim[1]-py*(S.ylim[1]-S.ylim[0])];recompute(true);};
+loadSurface();
+}
+</script>
+</body>
+</html>
